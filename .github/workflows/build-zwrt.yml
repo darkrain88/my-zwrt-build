@@ -25,7 +25,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 330
     env:
       # 按编译器内容哈希校验（避免 CI 每次重建 toolchain 时间戳变化导致 ccache 失效）
       CCACHE_COMPILERCHECK: content
@@ -39,7 +39,7 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
           df -h
 
       - name: Install build dependencies
@@ -63,7 +63,8 @@ jobs:
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "tag=zwrt-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+          # 带 run_number，保证每次 Run 生成独立 Release，不覆盖历史 Release 的两个固件副本
+          echo "tag=zwrt-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       # 必须在 git clone 之后恢复缓存，否则非空 zwrt/ 目录会导致 git clone 失败
       - name: Restore ccache & dl cache
@@ -78,6 +79,48 @@ jobs:
             zwrt-ccache-${{ hashFiles('configs/**') }}-
             zwrt-ccache-
 
+      # =====================================================================
+      # Stage 1：极简配置编译 transit initramfs.itb（G7615AV5 模式 3 首刷必需）
+      # vhu231/ZWRT-G7615AV5 的 flash_g7615av5.py 限制 initramfs <= 20 MiB，
+      # 因此绝不能把全量插件打进内存版；这里仅用平台默认包 + initramfs。
+      # =====================================================================
+      - name: Stage 1 - Build transit initramfs.itb (compact)
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          # ZX279133 双核调频会无限重启，内存版也一并禁用
+          CONFIG_PACKAGE_cpufreq=n
+          CONFIG_PACKAGE_luci-app-cpufreq=n
+          CONFIG_PACKAGE_luci-i18n-cpufreq-zh-cn=n
+          EOF
+
+          make defconfig
+          make download -j"$(nproc)"
+          find dl -size -1024c -exec rm -f {} \;
+          make -j"$(nproc)" < /dev/null || make -j1 V=s < /dev/null
+
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          ITB=$(ls bin/targets/zte/zx279133/*g7615av5*initramfs*.itb | head -n1)
+          cp -v "$ITB" "$GITHUB_WORKSPACE/release/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb"
+          SIZE=$(stat -c%s "$GITHUB_WORKSPACE/release/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb")
+          echo "initramfs size: ${SIZE} bytes"
+          if [ "$SIZE" -gt $((20 * 1024 * 1024)) ]; then
+            echo "ERROR: initramfs.itb exceeds 20 MiB limit of flash_g7615av5.py" >&2
+            exit 1
+          fi
+
+      # =====================================================================
+      # Stage 2：全量配置编译 squashfs-sysupgrade.bin（复用 Stage 1 的 toolchain / ccache）
+      # =====================================================================
       - name: Add custom feeds / plugins (optional)
         working-directory: zwrt
         run: |
@@ -101,19 +144,21 @@ jobs:
           WBEOF
           chmod 0755 package/luci-theme-winbox/root/etc/uci-defaults/30_luci-theme-winbox
 
-      - name: Update & install feeds
+      - name: Update & install feeds (with custom feeds)
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Apply .config
+      - name: Stage 2 - Apply full .config
         env:
           CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
           ALL_KMODS: ${{ inputs.all_kmods || false }}
         run: |
           cp "${CONFIG_FILE}" zwrt/.config
+          # Stage 2 只编 sysupgrade.bin，关闭 INITRAMFS 避免重复产出超限内存版
+          sed -i 's/^CONFIG_TARGET_ROOTFS_INITRAMFS=y$/# CONFIG_TARGET_ROOTFS_INITRAMFS is not set/' zwrt/.config
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
           fi
@@ -122,22 +167,24 @@ jobs:
           fi
           cd zwrt
           make defconfig
+          # 安全闸：cpufreq 被 target DEFAULT_PACKAGES 默认拉起，必须显式 =n
+          if grep -q '^CONFIG_PACKAGE_cpufreq=y\|^CONFIG_PACKAGE_luci-app-cpufreq=y' .config; then
+            echo "ERROR: cpufreq enabled on ZX279133 (bootloop risk)" >&2
+            exit 1
+          fi
 
-      - name: Download sources
-        working-directory: zwrt
-        run: |
-          make download -j$(nproc)
-          find dl -size -1024c -exec rm -f {} \;
-
-      - name: Build firmware
+      - name: Stage 2 - Download sources & build sysupgrade
         working-directory: zwrt
         env:
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         run: |
+          rm -f bin/targets/zte/zx279133/*g7615av5*squashfs* bin/targets/zte/zx279133/*g7615av5*.manifest
+          make download -j"$(nproc)"
+          find dl -size -1024c -exec rm -f {} \;
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             CCACHE_DIR="$PWD/.ccache" ccache -z || true
           fi
-          make -j$(nproc) || make -j1 V=s
+          make -j"$(nproc)" < /dev/null || make -j1 V=s < /dev/null
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             echo "===== ccache 命中率统计 ====="
             CCACHE_DIR="$PWD/.ccache" ccache -s || true
@@ -148,13 +195,26 @@ jobs:
           ALL_KMODS: ${{ inputs.all_kmods || false }}
         run: |
           mkdir -p release
-          find zwrt/bin/targets/zte/zx279133 -maxdepth 1 -type f -exec cp -v {} release/ \;
+          # Release 只发布两个固件副本：transit initramfs.itb + 全量 sysupgrade.bin
+          BIN=$(ls zwrt/bin/targets/zte/zx279133/*g7615av5*squashfs-sysupgrade.bin | head -n1)
+          cp -v "$BIN" release/zwrt-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin
+          # manifest / config.buildinfo / sha256sums 仅作 workflow artifact 留档分析
+          cp -v zwrt/bin/targets/zte/zx279133/*g7615av5*.manifest release/ 2>/dev/null || true
+          cp -v zwrt/bin/targets/zte/zx279133/config.buildinfo release/ 2>/dev/null || cp -v zwrt/.config release/config.buildinfo
           if [ "${ALL_KMODS}" = "true" ] && [ -d zwrt/bin/targets/zte/zx279133/packages ]; then
             tar -C zwrt/bin/targets/zte/zx279133 -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
           fi
+          (cd release && sha256sum zwrt-zte-zx279133-zte_g7615av5-initramfs.itb zwrt-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin > sha256sums)
           ls -lh release/
 
-      - name: Publish GitHub Release
+      - name: Upload workflow artifacts (analysis)
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-build-${{ github.run_number }}
+          path: release/*
+          retention-days: 30
+
+      - name: Publish GitHub Release (2 firmware copies)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.zwrt.outputs.tag }}
@@ -162,4 +222,8 @@ jobs:
           body: |
             - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/my.config' }}`
-          files: release/*
+            - Stage 1: compact transit `zwrt-zte-zx279133-zte_g7615av5-initramfs.itb` (<= 20 MiB)
+            - Stage 2: full `zwrt-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin`
+          files: |
+            release/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb
+            release/zwrt-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin
