@@ -84,11 +84,22 @@ jobs:
           # 【方式 A】追加第三方插件源到 feeds.conf.default
           echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
           echo "src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
+          # Argon / Diskman / FileTransfer 等主题与工具来自 jjm2473/openwrt-third
+          echo "src-git third https://github.com/jjm2473/openwrt-third.git;main" >> feeds.conf.default
 
-          # 【方式 B】直接克隆单个第三方插件仓库到 package/custom/：
-          # mkdir -p package/custom
-          # git clone --depth=1 https://github.com/<owner>/<plugin-repo>.git package/custom/<plugin-repo>
-          true
+          # 【方式 B】直接克隆第三方主题仓库到 package/ 下（WinBox 不在 feeds 中）
+          git clone --depth=1 https://github.com/LianZiZhou/luci-theme-winbox.git package/luci-theme-winbox
+          rm -rf package/luci-theme-winbox/.git package/luci-theme-winbox/screenshots package/luci-theme-winbox/.re
+          mkdir -p package/luci-theme-winbox/root/etc/uci-defaults
+          cat > package/luci-theme-winbox/root/etc/uci-defaults/30_luci-theme-winbox <<'WBEOF'
+          #!/bin/sh
+          if [ "$(uci -q get luci.themes.WinBox)" != "/luci-static/winbox" ]; then
+            uci set luci.themes.WinBox=/luci-static/winbox
+            uci commit luci
+          fi
+          exit 0
+          WBEOF
+          chmod 0755 package/luci-theme-winbox/root/etc/uci-defaults/30_luci-theme-winbox
 
       - name: Update & install feeds
         working-directory: zwrt
