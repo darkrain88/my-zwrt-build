@@ -179,6 +179,11 @@ jobs:
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         run: |
           rm -f bin/targets/zte/zx279133/*g7615av5*squashfs* bin/targets/zte/zx279133/*g7615av5*.manifest
+          # actions/cache restores dl/, including the Go module cache. A stale or
+          # partially restored module graph can make valid modules report that
+          # their own subpackages are unavailable (for example geoview -> sing).
+          rm -rf dl/go-mod-cache tmp/go-build
+          mkdir -p dl/go-mod-cache tmp/go-build
           make download -j"$(nproc)"
           find dl -size -1024c -exec rm -f {} \;
           if [ "${ENABLE_CCACHE}" = "true" ]; then
