@@ -1,0 +1,32 @@
+name: Clear Build Cache
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  clear-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete ZWRT build caches
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { ...context.repo, per_page: 100 }
+            );
+            const buildCaches = caches.filter(cache =>
+              cache.key.startsWith("zwrt-ccache-")
+            );
+
+            for (const cache of buildCaches) {
+              await github.rest.actions.deleteActionsCacheById({
+                ...context.repo,
+                cache_id: cache.id
+              });
+            }
+
+            core.info(`Deleted ${buildCaches.length} ZWRT build cache(s).`);
