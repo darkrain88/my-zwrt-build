@@ -1,0 +1,122 @@
+name: Build ZWRT Initramfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_ccache:
+        description: "启用 ccache + dl 缓存加速"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      CCACHE_MAXSIZE: 4G
+
+    steps:
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool libyaml-dev lld llvm ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo time \
+            uglifyjs upx-ucl unzip wget xmlto xsltproc xxd zlib1g-dev zstd
+
+      - name: Clone fxfall/ZWRT (next)
+        id: zwrt
+        run: |
+          git clone --depth=1 -b next https://github.com/fxfall/ZWRT.git zwrt
+          SHA=$(git -C zwrt rev-parse --short HEAD)
+          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=zwrt-${DATE}-${SHA}-initramfs-r${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache & dl cache
+        if: ${{ inputs.enable_ccache }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/.ccache
+            zwrt/dl
+          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ github.run_id }}
+          restore-keys: |
+            zwrt-ccache-${{ hashFiles('configs/**') }}-
+            zwrt-ccache-
+
+      - name: Build compact transit initramfs.itb
+        working-directory: zwrt
+        env:
+          ENABLE_CCACHE: ${{ inputs.enable_ccache }}
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_DEVEL=y
+          # ZX279133 双核调频会无限重启，内存版也一并禁用
+          CONFIG_PACKAGE_cpufreq=n
+          CONFIG_PACKAGE_luci-app-cpufreq=n
+          CONFIG_PACKAGE_luci-i18n-cpufreq-zh-cn=n
+          EOF
+          if [ "${ENABLE_CCACHE}" = "true" ]; then
+            printf 'CONFIG_CCACHE=y\n' >> .config
+          fi
+
+          make defconfig
+          make download -j"$(nproc)"
+          find dl -size -1024c -exec rm -f {} \;
+          make -j"$(nproc)" < /dev/null || make -j1 V=s < /dev/null
+
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          ITB=$(ls bin/targets/zte/zx279133/*g7615av5*initramfs*.itb | head -n1)
+          cp -v "$ITB" "$GITHUB_WORKSPACE/release/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb"
+          SIZE=$(stat -c%s "$GITHUB_WORKSPACE/release/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb")
+          echo "initramfs size: ${SIZE} bytes"
+          if [ "$SIZE" -gt $((20 * 1024 * 1024)) ]; then
+            echo "ERROR: initramfs.itb exceeds 20 MiB limit of flash_g7615av5.py" >&2
+            exit 1
+          fi
+          (cd "$GITHUB_WORKSPACE/release" && sha256sum zwrt-zte-zx279133-zte_g7615av5-initramfs.itb > sha256sums)
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-initramfs-${{ github.run_id }}
+          path: release/*
+          retention-days: 30
+
+      - name: Publish initramfs GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.zwrt.outputs.tag }}
+          name: "ZWRT Initramfs ${{ steps.zwrt.outputs.tag }}"
+          body: |
+            - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
+            - Artifact: compact transit `zwrt-zte-zx279133-zte_g7615av5-initramfs.itb` (<= 20 MiB)
+          files: |
+            release/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb
