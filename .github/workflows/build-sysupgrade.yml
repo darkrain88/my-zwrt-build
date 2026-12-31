@@ -97,6 +97,22 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          python3 - <<'PY'
+          from pathlib import Path
+
+          build_script = Path("feeds/packages/lang/golang/golang-build.sh")
+          text = build_script.read_text()
+          needle = 'cd "$GO_BUILD_DIR" || return 1\n\n'
+          replacement = (
+              'cd "$GO_BUILD_DIR" || return 1\n\n'
+              '\tif [ -f "$BUILD_DIR/go.mod" ]; then\n'
+              '\t\tcd "$GO_BUILD_DIR/src/$GO_PKG" || return 1\n'
+              '\tfi\n\n'
+          )
+          if needle not in text:
+              raise RuntimeError("OpenWrt Go build script layout changed unexpectedly")
+          build_script.write_text(text.replace(needle, replacement, 1))
+          PY
 
       - name: Apply full .config
         env:
