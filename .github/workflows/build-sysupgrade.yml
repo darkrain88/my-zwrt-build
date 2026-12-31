@@ -75,8 +75,6 @@ jobs:
       - name: Add custom feeds / plugins
         working-directory: zwrt
         run: |
-          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
-          echo "src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
           echo "src-git third https://github.com/jjm2473/openwrt-third.git;main" >> feeds.conf.default
 
           git clone --depth=1 https://github.com/LianZiZhou/luci-theme-winbox.git package/luci-theme-winbox
@@ -96,6 +94,10 @@ jobs:
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
+          rm -rf feeds/packages/net/{xray-core,v2ray-geodata,sing-box,chinadns-ng,dns2socks,hysteria,ipt2socks,microsocks,naiveproxy,shadowsocks-rust,shadowsocksr-libev,simple-obfs,tcping,v2ray-plugin,xray-plugin,geoview,shadow-tls,smartdns}
+          git clone --depth=1 https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git package/passwall-packages
+          rm -rf feeds/luci/applications/luci-app-passwall
+          git clone --depth=1 https://github.com/Openwrt-Passwall/openwrt-passwall.git package/passwall-luci
           ./scripts/feeds install -a
           python3 - <<'PY'
           from pathlib import Path
