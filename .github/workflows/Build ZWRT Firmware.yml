@@ -78,11 +78,12 @@ jobs:
             zwrt-ccache-${{ hashFiles('configs/**') }}-
             zwrt-ccache-
 
-      - name: Add PassWall feed and custom plugins
+      - name: Add PassWall feeds and custom plugins
         working-directory: zwrt
         run: |
-          # PassWall feed
-          echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
+          # PassWall packages and LuCI feed
+          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
+          echo "src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
 
           # Additional third-party feeds can be added to feeds.conf.default:
           # echo "src-git extra https://github.com/<owner>/<repo>.git" >> feeds.conf.default
