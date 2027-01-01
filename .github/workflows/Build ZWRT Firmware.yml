@@ -145,6 +145,13 @@ jobs:
           fi
           ls -lh release/
 
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-sysupgrade-${{ github.run_id }}
+          path: release/*
+          retention-days: 30
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
