@@ -78,16 +78,18 @@ jobs:
             zwrt-ccache-${{ hashFiles('configs/**') }}-
             zwrt-ccache-
 
-      - name: Add custom feeds / plugins (optional)
+      - name: Add PassWall feed and custom plugins
         working-directory: zwrt
         run: |
-          # 【方式 A】追加第三方插件源到 feeds.conf.default（按需取消注释并替换为目标仓库）：
+          # PassWall feed
+          echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
+
+          # Additional third-party feeds can be added to feeds.conf.default:
           # echo "src-git extra https://github.com/<owner>/<repo>.git" >> feeds.conf.default
 
-          # 【方式 B】直接克隆单个第三方插件仓库到 package/custom/：
+          # Or clone individual plugin repositories into package/custom/:
           # mkdir -p package/custom
           # git clone --depth=1 https://github.com/<owner>/<plugin-repo>.git package/custom/<plugin-repo>
-          true
 
       - name: Update & install feeds
         working-directory: zwrt
